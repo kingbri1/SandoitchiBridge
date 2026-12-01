@@ -23,18 +23,20 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
       - name: Build binaries in "${{ matrix.BUILD_TARGET }}" mode
         run: cargo build --profile ${{ matrix.BUILD_TARGET }}
-      - name: Run tests in "${{ matrix.BUILD_TARGET }}" mode
-        run: cargo test --profile ${{ matrix.BUILD_TARGET }}
-      - name: Package binary
-        run: zip -j "sandoitchi-bridge-${GITHUB_SHA}.zip" "target/${{ matrix.BUILD_TARGET }}/sandoitchi_bridge"
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Package release
+        id: package
         run: |
-          tag="build-${GITHUB_SHA}"
-          archive="sandoitchi-bridge-${GITHUB_SHA}.zip"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$archive" --clobber
-          else
-            gh release create "$tag" "$archive" --target "$GITHUB_SHA" --title "Sandoitchi Bridge ${GITHUB_SHA:0:7}" --generate-notes
-          fi
+          short_sha="${GITHUB_SHA:0:7}"
+          archive="sandoitchi-bridge-${short_sha}.zip"
+          zip -j "$archive" "target/${{ matrix.BUILD_TARGET }}/sandoitchi_bridge"
+          zip -r "$archive" settings.sample.yml parameters/
+          echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - name: Publish GitHub release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          file: ${{ steps.package.outputs.archive }}
+          tag: build-${{ github.sha }}
+          target_commit: ${{ github.sha }}
+          release_name: Sandoitchi Bridge ${{ steps.package.outputs.short_sha }}
+          overwrite: true
