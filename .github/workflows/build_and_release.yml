@@ -4,6 +4,15 @@ on:
   workflow_dispatch:
 
 jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      timestamp: ${{ steps.timestamp.outputs.timestamp }}
+    steps:
+      - name: Get timestamp
+        id: timestamp
+        run: echo "timestamp=$(date +'%Y.%m.%d.%H%M')" >> $GITHUB_OUTPUT
+
   build:
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -53,7 +62,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [setup, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -66,12 +75,12 @@ jobs:
       - name: Get short commit SHA
         id: commit
         run: echo "short_sha=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
-      - name: Publish GitHub release
+      - name: Upload release
         uses: svenstaro/upload-release-action@v2
         with:
           file: dist/*.zip
           file_glob: true
-          tag: build-${{ github.sha }}
-          target_commit: ${{ github.sha }}
-          release_name: Sandoitchi Bridge ${{ steps.commit.outputs.short_sha }}
+          tag: ${{ needs.setup.outputs.timestamp }}-${{ steps.commit.outputs.short_sha }}
           overwrite: true
+          release_name: Sandoitchi Bridge ${{ steps.commit.outputs.short_sha }}
+
