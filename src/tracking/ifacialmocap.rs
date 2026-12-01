@@ -16,9 +16,9 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct IFacialMocapTrackingClinet;
+pub struct IFacialMocapTrackingClient;
 
-impl TrackingClient for IFacialMocapTrackingClinet {
+impl TrackingClient for IFacialMocapTrackingClient {
     fn run(
         ip: String,
         bind: Option<&str>,

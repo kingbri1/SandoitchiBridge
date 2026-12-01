@@ -17,7 +17,7 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use crate::{
     tracking::{
         client::{TrackingClient, TrackingClientType},
-        ifacialmocap::IFacialMocapTrackingClinet,
+        ifacialmocap::IFacialMocapTrackingClient,
         response::TrackingResponse,
         vtubestudio::VTubeStudioTrackingClient,
     },
@@ -147,7 +147,7 @@ fn main() -> Result<(), String> {
     );
     match tracking_client {
         TrackingClientType::VTubeStudio => function = VTubeStudioTrackingClient::run,
-        TrackingClientType::IFacialMocap => function = IFacialMocapTrackingClinet::run,
+        TrackingClientType::IFacialMocap => function = IFacialMocapTrackingClient::run,
     }
     let phonetr_handler = thread::spawn(move || {
         function(
