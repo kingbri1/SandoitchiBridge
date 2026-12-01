@@ -37,4 +37,6 @@ token.*
 
 # Settings
 calibration.*.json
-
+settings.yml
+parameters/*.json
+!parameters/VBridger_AdvancedARKit_V3.0.json
