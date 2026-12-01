@@ -1,3 +1,7 @@
+mod tracking;
+mod vts;
+mod utils;
+
 use std::{
     fs::File,
     io::ErrorKind,
@@ -10,7 +14,7 @@ use std::{
 };
 
 use clap::{CommandFactory, FromArgMatches, Parser};
-use sandoitchi_bridge_service::{
+use crate::{
     tracking::{
         client::{TrackingClient, TrackingClientType},
         ifacialmocap::IFacialMocapTrackingClinet,
