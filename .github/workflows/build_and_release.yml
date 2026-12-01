@@ -5,12 +5,21 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     permissions:
-      contents: write
+      contents: read
     strategy:
       matrix:
-        BUILD_TARGET: [release] # refers to a cargo profile
+        include:
+          - runner: ubuntu-latest
+            platform: linux
+            binary: sandoitchi_bridge
+          - runner: macos-latest
+            platform: macos
+            binary: sandoitchi_bridge
+          - runner: windows-latest
+            platform: windows
+            binary: sandoitchi_bridge.exe
     steps:
       - uses: actions/checkout@v6
       - name: Cache
@@ -21,22 +30,48 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-      - name: Build binaries in "${{ matrix.BUILD_TARGET }}" mode
-        run: cargo build --profile ${{ matrix.BUILD_TARGET }}
-      - name: Package release
-        id: package
+      - name: Build CLI
+        run: cargo build --locked --release --bin sandoitchi_bridge
+      - name: Set archive name
+        shell: bash
+        run: echo "ARCHIVE=sandoitchi-bridge-${GITHUB_SHA:0:7}-${{ matrix.platform }}.zip" >> "$GITHUB_ENV"
+      - name: Package release (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
-          short_sha="${GITHUB_SHA:0:7}"
-          archive="sandoitchi-bridge-${short_sha}.zip"
-          zip -j "$archive" "target/${{ matrix.BUILD_TARGET }}/sandoitchi_bridge"
-          zip -r "$archive" settings.sample.yml parameters/
-          echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
-          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          zip -j "$ARCHIVE" "target/release/${{ matrix.binary }}"
+          zip -r "$ARCHIVE" settings.sample.yml parameters/
+      - name: Package release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "target/release/${{ matrix.binary }}", 'settings.sample.yml', 'parameters' -DestinationPath $env:ARCHIVE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.platform }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-*
+          path: dist
+          merge-multiple: true
+      - name: Get short commit SHA
+        id: commit
+        run: echo "short_sha=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
       - name: Publish GitHub release
         uses: svenstaro/upload-release-action@v2
         with:
-          file: ${{ steps.package.outputs.archive }}
+          file: dist/*.zip
+          file_glob: true
           tag: build-${{ github.sha }}
           target_commit: ${{ github.sha }}
-          release_name: Sandoitchi Bridge ${{ steps.package.outputs.short_sha }}
+          release_name: Sandoitchi Bridge ${{ steps.commit.outputs.short_sha }}
           overwrite: true
