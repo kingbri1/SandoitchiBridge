@@ -20,7 +20,7 @@ use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
 
 use crate::{
     tracking::response::TrackingResponse,
-    utils::{get_current_timestamp, get_current_timestamp_ms},
+    utils::timestamps::{get_current_timestamp, get_current_timestamp_ms},
     vts::{calibration::NeutralPose, requests, responses},
 };
 

@@ -3,7 +3,7 @@ use crate::{
         client::TrackingClient,
         response::{Cords, Shape, TrackingResponse},
     },
-    utils::get_current_timestamp,
+    utils::timestamps::get_current_timestamp,
 };
 use regex::Regex;
 use std::{collections::HashMap, sync::atomic::Ordering};
