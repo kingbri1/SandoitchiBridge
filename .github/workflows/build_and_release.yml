@@ -23,9 +23,6 @@ jobs:
           - runner: ubuntu-latest
             platform: linux
             binary: sandoitchi_bridge
-          - runner: macos-latest
-            platform: macos
-            binary: sandoitchi_bridge
           - runner: windows-latest
             platform: windows
             binary: sandoitchi_bridge.exe
@@ -38,13 +35,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ matrix.platform }}-cargo-${{ hashFiles('**/Cargo.lock') }}
       - name: Build CLI
         run: cargo build --locked --release --bin sandoitchi_bridge
       - name: Set archive name
         shell: bash
         run: echo "ARCHIVE=sandoitchi-bridge-${GITHUB_SHA:0:7}-${{ matrix.platform }}.zip" >> "$GITHUB_ENV"
-      - name: Package release (Linux and macOS)
+      - name: Package release (Linux)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -61,8 +58,41 @@ jobs:
           path: ${{ env.ARCHIVE }}
           if-no-files-found: error
 
+  build-macos:
+    runs-on: ubuntu-latest
+    container: ghcr.io/rust-cross/cargo-zigbuild
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+            target
+          key: zigbuild-aarch64-apple-darwin-${{ hashFiles('**/Cargo.lock') }}
+      - name: Cross-compile CLI for macOS arm64
+        run: cargo zigbuild --locked --release --target aarch64-apple-darwin --bin sandoitchi_bridge
+      - name: Package release (macOS arm64)
+        shell: bash
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends file zip
+          binary=target/aarch64-apple-darwin/release/sandoitchi_bridge
+          file "$binary" | grep -F 'Mach-O 64-bit arm64 executable'
+          archive="sandoitchi-bridge-${GITHUB_SHA:0:7}-macos.zip"
+          zip -j "$archive" "$binary"
+          zip -r "$archive" settings.sample.yml parameters/
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-macos
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
   release:
-    needs: [setup, build]
+    needs: [setup, build, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -83,4 +113,3 @@ jobs:
           tag: ${{ needs.setup.outputs.timestamp }}-${{ steps.commit.outputs.short_sha }}
           overwrite: true
           release_name: Sandoitchi Bridge ${{ steps.commit.outputs.short_sha }}
-
