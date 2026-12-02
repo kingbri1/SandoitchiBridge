@@ -8,7 +8,7 @@ use std::{
     time,
 };
 
-use log::{warn, info};
+use log::{info, warn};
 
 use crate::tracking::{client::TrackingClient, response::TrackingResponse};
 
