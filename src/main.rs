@@ -1,29 +1,32 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod tracking;
-mod vts;
 mod utils;
+mod vts;
 
 use std::{
     fs::File,
-    io::ErrorKind,
-    sync::{
-        atomic::AtomicBool,
-        mpsc::{self, Receiver, Sender},
-        Arc,
-    },
+    sync::{atomic::AtomicBool, mpsc, Arc},
     thread,
 };
 
-use clap::{CommandFactory, FromArgMatches, Parser};
 use crate::{
     tracking::{
         client::{TrackingClient, TrackingClientType},
         ifacialmocap::IFacialMocapTrackingClient,
-        response::TrackingResponse,
         vtubestudio::VTubeStudioTrackingClient,
     },
     vts::plugin::VTubeStudioPlugin,
 };
 use serde::Deserialize;
+use tao::{
+    event::{Event, StartCause},
+    event_loop::{ControlFlow, EventLoopBuilder},
+};
+use tray_icon::{
+    menu::{Menu, MenuEvent, MenuItem},
+    Icon, TrayIconBuilder,
+};
 
 fn parse_tracking_client_type(input: &str) -> Result<TrackingClientType, String> {
     match input.to_lowercase().as_str() {
@@ -33,92 +36,40 @@ fn parse_tracking_client_type(input: &str) -> Result<TrackingClientType, String>
     }
 }
 
-#[derive(Parser)]
-#[command(version, about, long_about = None)]
-struct Args {
-    #[command(flatten)]
-    settings: Settings,
-}
-
-#[derive(clap::Args, Default, Deserialize)]
+#[derive(Deserialize)]
 struct Settings {
-    #[arg(short, long, help = "Path to JSON config with transformations")]
-    config: Option<String>,
-    #[arg(short, long, help = "Phone IP address")]
-    phone_ip: Option<String>,
-    #[arg(short, long, help = "Tracking application type")]
-    tracking_client: Option<String>,
-    #[arg(
-        short,
-        long,
-        help = "The time in milliseconds to wait before changing FaceFound to 0. Default: 3000"
-    )]
+    config: String,
+    phone_ip: String,
+    tracking_client: String,
     face_search_timeout: Option<u64>,
-    #[arg(
-        short = 'd',
-        long,
-        help = "Optional delay for config reloading in milliseconds. Default: 0 (disabled)"
-    )]
     config_reload_delay: Option<u64>,
-    #[arg(
-        short = 's',
-        long,
-        help = "VTube Studio address to use. Default: localhost:8001"
-    )]
     vts_addr: Option<String>,
-    #[arg(
-        short = 'b',
-        long,
-        hide_default_value = true,
-        help = "Bind address for receiving connections"
-    )]
     bind: Option<String>,
-    #[arg(
-        long,
-        action = clap::ArgAction::Set,
-        num_args = 0,
-        default_missing_value = "true",
-        help = "Capture and save a new neutral pose for this tracking source"
-    )]
     calibrate: Option<bool>,
 }
 
-fn main() -> Result<(), String> {
-    env_logger::init();
+fn tray_icon() -> Icon {
+    const SIZE: u32 = 16;
+    let blue = [0x33, 0x80, 0xff, 0xff];
+    Icon::from_rgba(blue.repeat((SIZE * SIZE) as usize), SIZE, SIZE).expect("Invalid tray icon")
+}
 
-    let matches = Args::command().get_matches();
-    let mut settings = match File::open("settings.yml") {
-        Ok(file) => serde_yaml::from_reader(file).map_err(|e| format!("settings.yml: {e}"))?,
-        Err(e) if e.kind() == ErrorKind::NotFound => Settings::default(),
-        Err(e) => return Err(format!("settings.yml: {e}")),
-    };
-    settings
-        .update_from_arg_matches(&matches)
-        .map_err(|e| e.to_string())?;
+fn start_bridge(calibrate: bool, active_flag: Arc<AtomicBool>) -> Result<(), String> {
+    let file = File::open("settings.yml").map_err(|e| format!("settings.yml: {e}"))?;
+    let settings: Settings =
+        serde_yaml::from_reader(file).map_err(|e| format!("settings.yml: {e}"))?;
+    let config = settings.config;
+    let phone_ip = settings.phone_ip;
+    let tracking_client = parse_tracking_client_type(&settings.tracking_client)?;
 
-    // Unify settings and args
-    let config = settings
-        .config
-        .ok_or("Set config in the settings file or pass --config")?;
-    let phone_ip = settings
-        .phone_ip
-        .ok_or("Set phone_ip in the settings file or pass --phone-ip")?;
-    let tracking_client = settings
-        .tracking_client
-        .ok_or("Set tracking_client in the settings file or pass --tracking-client")?;
-    let tracking_client = parse_tracking_client_type(&tracking_client)?;
+    let tracking_active = Arc::clone(&active_flag);
 
-    println!("Github: https://github.com/kingbri1/SandoitchiBridge");
-
-    let active_flag = Arc::new(AtomicBool::new(true));
-    let active_flag_clone = Arc::clone(&active_flag);
-
-    let (sender, receiver): (Sender<TrackingResponse>, Receiver<TrackingResponse>) =
-        mpsc::channel();
+    let (sender, receiver) = mpsc::channel();
 
     let calibration_path = std::path::Path::new(&config)
         .with_file_name(format!("calibration.{}.json", tracking_client));
-    let pctr_handler = thread::spawn(move || {
+
+    thread::spawn(move || {
         let mut plugin = VTubeStudioPlugin::new(
             receiver,
             config,
@@ -129,9 +80,10 @@ fn main() -> Result<(), String> {
                 .unwrap_or_else(|| "localhost:8001".to_string()),
         );
 
-        if let Err(e) =
-            plugin.prepare_calibration(&calibration_path, settings.calibrate.unwrap_or(false))
-        {
+        if let Err(e) = plugin.prepare_calibration(
+            &calibration_path,
+            calibrate || settings.calibrate.unwrap_or(false),
+        ) {
             eprintln!("{e}");
             return;
         }
@@ -139,26 +91,84 @@ fn main() -> Result<(), String> {
         plugin.run(active_flag);
     });
 
-    let function: fn(
-        ip: String,
-        bind: Option<&str>,
-        sender: Sender<TrackingResponse>,
-        active: Arc<AtomicBool>,
-    );
-    match tracking_client {
-        TrackingClientType::VTubeStudio => function = VTubeStudioTrackingClient::run,
-        TrackingClientType::IFacialMocap => function = IFacialMocapTrackingClient::run,
-    }
-    let phonetr_handler = thread::spawn(move || {
-        function(
-            phone_ip,
-            settings.bind.as_deref(),
-            sender,
-            active_flag_clone,
-        )
+    thread::spawn(move || {
+        let bind = settings.bind.as_deref();
+        match tracking_client {
+            TrackingClientType::VTubeStudio => {
+                VTubeStudioTrackingClient::run(phone_ip, bind, sender, tracking_active)
+            }
+            TrackingClientType::IFacialMocap => {
+                IFacialMocapTrackingClient::run(phone_ip, bind, sender, tracking_active)
+            }
+        }
     });
 
-    let _ = pctr_handler.join();
-    let _ = phonetr_handler.join();
     Ok(())
+}
+
+fn main() {
+    env_logger::init();
+    let event_loop = EventLoopBuilder::<MenuEvent>::with_user_event().build();
+
+    // Don't start with a dock app
+    #[cfg(target_os = "macos")]
+    let event_loop = {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        let mut event_loop = event_loop;
+        event_loop.set_activation_policy(ActivationPolicy::Accessory);
+        event_loop
+    };
+
+    let proxy = event_loop.create_proxy();
+    let forward_menu_event = move |event| {
+        let _ = proxy.send_event(event);
+    };
+    MenuEvent::set_event_handler(Some(Arc::new(forward_menu_event)));
+
+    let start = MenuItem::new("Start bridge", true, None);
+    let calibrate = MenuItem::new("Calibrate and start", true, None);
+    let quit = MenuItem::new("Quit", true, None);
+    let status = MenuItem::new("SandoitchiBridge", false, None);
+    let active = Arc::new(AtomicBool::new(true));
+
+    let mut tray = None;
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::NewEvents(StartCause::Init) => {
+                let menu = Menu::with_items(&[&status, &start, &calibrate, &quit])
+                    .expect("Could not create tray menu");
+                let icon = TrayIconBuilder::new()
+                    .with_menu(Box::new(menu))
+                    .with_tooltip("SandoitchiBridge")
+                    .with_icon(tray_icon())
+                    .build()
+                    .expect("Could not create tray icon");
+                tray = Some(icon);
+                #[cfg(target_os = "macos")]
+                if let Some(run_loop) = objc2_core_foundation::CFRunLoop::main() {
+                    run_loop.wake_up();
+                }
+            }
+            Event::UserEvent(event) if event.id == quit.id() => {
+                active.store(false, std::sync::atomic::Ordering::Relaxed);
+                tray.take();
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(event) if event.id == start.id() || event.id == calibrate.id() => {
+                if !start.is_enabled() {
+                    return;
+                }
+                match start_bridge(event.id == calibrate.id(), Arc::clone(&active)) {
+                    Ok(()) => {
+                        status.set_text("Bridge started");
+                        start.set_enabled(false);
+                        calibrate.set_enabled(false);
+                    }
+                    Err(error) => status.set_text(error),
+                }
+            }
+            _ => {}
+        }
+    });
 }
