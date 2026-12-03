@@ -16,6 +16,7 @@ use crate::{
         ifacialmocap::IFacialMocapTrackingClient,
         vtubestudio::VTubeStudioTrackingClient,
     },
+    utils::settings::{open_settings, settings_path},
     vts::plugin::VTubeStudioPlugin,
 };
 use serde::Deserialize;
@@ -55,10 +56,16 @@ fn tray_icon() -> Icon {
 }
 
 fn start_bridge(calibrate: bool, active_flag: Arc<AtomicBool>) -> Result<(), String> {
-    let file = File::open("settings.yml").map_err(|e| format!("settings.yml: {e}"))?;
+    let path = settings_path().map_err(|e| e.to_string())?;
+    let file = File::open(&path).map_err(|e| format!("settings.yml: {e}"))?;
     let settings: Settings =
         serde_yaml::from_reader(file).map_err(|e| format!("settings.yml: {e}"))?;
-    let config = settings.config;
+    let config = path
+        .with_file_name(settings.config)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "Profile path contains invalid UTF-8")?;
+
     let phone_ip = settings.phone_ip;
     let tracking_client = parse_tracking_client_type(&settings.tracking_client)?;
 
@@ -127,6 +134,7 @@ fn main() {
 
     let start = MenuItem::new("Start bridge", true, None);
     let calibrate = MenuItem::new("Calibrate and start", true, None);
+    let settings = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let status = MenuItem::new("SandoitchiBridge", false, None);
     let active = Arc::new(AtomicBool::new(true));
@@ -136,7 +144,7 @@ fn main() {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::NewEvents(StartCause::Init) => {
-                let menu = Menu::with_items(&[&status, &start, &calibrate, &quit])
+                let menu = Menu::with_items(&[&status, &start, &calibrate, &settings, &quit])
                     .expect("Could not create tray menu");
                 let icon = TrayIconBuilder::new()
                     .with_menu(Box::new(menu))
@@ -145,9 +153,15 @@ fn main() {
                     .build()
                     .expect("Could not create tray icon");
                 tray = Some(icon);
+
                 #[cfg(target_os = "macos")]
                 if let Some(run_loop) = objc2_core_foundation::CFRunLoop::main() {
                     run_loop.wake_up();
+                }
+            }
+            Event::UserEvent(event) if event.id == settings.id() => {
+                if let Err(e) = open_settings() {
+                    status.set_text(format!("Could not open settings: {e}"));
                 }
             }
             Event::UserEvent(event) if event.id == quit.id() => {
