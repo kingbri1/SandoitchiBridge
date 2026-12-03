@@ -46,7 +46,6 @@ struct Settings {
     config_reload_delay: Option<u64>,
     vts_addr: Option<String>,
     bind: Option<String>,
-    calibrate: Option<bool>,
 }
 
 fn tray_icon() -> Icon {
@@ -55,7 +54,7 @@ fn tray_icon() -> Icon {
     Icon::from_rgba(blue.repeat((SIZE * SIZE) as usize), SIZE, SIZE).expect("Invalid tray icon")
 }
 
-fn start_bridge(calibrate: bool, active_flag: Arc<AtomicBool>) -> Result<(), String> {
+fn start_bridge(active_flag: Arc<AtomicBool>, calibrate: Arc<AtomicBool>) -> Result<(), String> {
     let path = settings_path().map_err(|e| e.to_string())?;
     let file = File::open(&path).map_err(|e| format!("settings.yml: {e}"))?;
     let settings: Settings =
@@ -80,20 +79,14 @@ fn start_bridge(calibrate: bool, active_flag: Arc<AtomicBool>) -> Result<(), Str
         let mut plugin = VTubeStudioPlugin::new(
             receiver,
             config,
+            calibration_path,
+            calibrate,
             settings.config_reload_delay.unwrap_or(0),
             settings.face_search_timeout.unwrap_or(3000),
             settings
                 .vts_addr
                 .unwrap_or_else(|| "localhost:8001".to_string()),
         );
-
-        if let Err(e) = plugin.prepare_calibration(
-            &calibration_path,
-            calibrate || settings.calibrate.unwrap_or(false),
-        ) {
-            eprintln!("{e}");
-            return;
-        }
 
         plugin.run(active_flag);
     });
@@ -133,11 +126,13 @@ fn main() {
     MenuEvent::set_event_handler(Some(Arc::new(forward_menu_event)));
 
     let start = MenuItem::new("Start bridge", true, None);
-    let calibrate = MenuItem::new("Calibrate and start", true, None);
+    let calibrate = MenuItem::new("Calibrate", false, None);
     let settings = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let status = MenuItem::new("SandoitchiBridge", false, None);
     let active = Arc::new(AtomicBool::new(true));
+
+    let calibration_requested = Arc::new(AtomicBool::new(false));
 
     let mut tray = None;
     event_loop.run(move |event, _, control_flow| {
@@ -169,15 +164,18 @@ fn main() {
                 tray.take();
                 *control_flow = ControlFlow::Exit;
             }
-            Event::UserEvent(event) if event.id == start.id() || event.id == calibrate.id() => {
+            Event::UserEvent(event) if event.id == calibrate.id() => {
+                calibration_requested.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Event::UserEvent(event) if event.id == start.id() => {
                 if !start.is_enabled() {
                     return;
                 }
-                match start_bridge(event.id == calibrate.id(), Arc::clone(&active)) {
+                match start_bridge(Arc::clone(&active), Arc::clone(&calibration_requested)) {
                     Ok(()) => {
                         status.set_text("Bridge started");
                         start.set_enabled(false);
-                        calibrate.set_enabled(false);
+                        calibrate.set_enabled(true);
                     }
                     Err(error) => status.set_text(error),
                 }

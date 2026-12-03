@@ -5,4 +5,3 @@ config: parameters/VBridger_AdvancedARKit_V3.0.json
 # config_reload_delay: 0
 # vts_addr: localhost:8001
 # bind: null
-# calibrate: false

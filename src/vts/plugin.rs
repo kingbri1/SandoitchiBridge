@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     net::{TcpStream, UdpSocket},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::Receiver,
@@ -123,6 +124,8 @@ impl Processor {
 
 pub struct VTubeStudioPlugin {
     receiver: Receiver<TrackingResponse>,
+    calibration_path: PathBuf,
+    calibration_requested: Arc<AtomicBool>,
     neutral_pose: NeutralPose,
     addr: String,
     transformation_cfg_path: String,
@@ -142,13 +145,17 @@ impl VTubeStudioPlugin {
     pub fn new(
         receiver: Receiver<TrackingResponse>,
         transformation_cfg_path: String,
+        calibration_path: PathBuf,
+        calibration_requested: Arc<AtomicBool>,
         config_reload_delay: u64,
         face_search_timeout: u64,
         addr: String,
     ) -> Self {
         let this = Self {
             receiver,
-            neutral_pose: NeutralPose::default(),
+            neutral_pose: NeutralPose::load_or_default(&calibration_path),
+            calibration_path,
+            calibration_requested,
             addr,
             transformation_cfg_path,
             config_reload_interval: Duration::from_millis(config_reload_delay),
@@ -159,16 +166,7 @@ impl VTubeStudioPlugin {
         return this;
     }
 
-    pub fn prepare_calibration(
-        &mut self,
-        path: &std::path::Path,
-        capture: bool,
-    ) -> std::io::Result<()> {
-        self.neutral_pose = NeutralPose::prepare(path, &self.receiver, capture)?;
-        Ok(())
-    }
-
-    pub fn run(&self, active: Arc<AtomicBool>) {
+    pub fn run(&mut self, active: Arc<AtomicBool>) {
         while active.load(Ordering::Relaxed) {
             let flag = Arc::clone(&active);
 
@@ -230,7 +228,7 @@ impl VTubeStudioPlugin {
     }
 
     fn msg_loop(
-        &self,
+        &mut self,
         mut websocket: WebSocket<MaybeTlsStream<TcpStream>>,
         active: Arc<AtomicBool>,
     ) {
@@ -515,7 +513,7 @@ impl VTubeStudioPlugin {
     }
 
     fn tracking_msg(
-        &self,
+        &mut self,
         precalc_funcs: &mut Vec<Processor>,
         last_vals: &mut HashMap<String, f64>,
         used_timestamps: &HashSet<u64>,
@@ -538,6 +536,16 @@ impl VTubeStudioPlugin {
                 );
             }
         };
+
+        if self.calibration_requested.load(Ordering::Relaxed) {
+            if let Some(pose) = NeutralPose::capture(&raw_data) {
+                self.calibration_requested.store(false, Ordering::Relaxed);
+                match pose.save(&self.calibration_path) {
+                    Ok(()) => self.neutral_pose = pose,
+                    Err(e) => error!("Could not save {}: {e}", self.calibration_path.display()),
+                }
+            }
+        }
 
         self.insert_cyclic_info(&mut context, used_timestamps);
 

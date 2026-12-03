@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs, io, path::Path, sync::mpsc::Receiver};
+use std::{collections::HashMap, fs, io, path::Path};
 
 use crate::tracking::response::{Shape, TrackingResponse};
 
@@ -6,60 +6,36 @@ use crate::tracking::response::{Shape, TrackingResponse};
 pub(super) struct NeutralPose(HashMap<String, f64>);
 
 impl NeutralPose {
-    pub(super) fn prepare(
-        path: &Path,
-        receiver: &Receiver<TrackingResponse>,
-        capture: bool,
-    ) -> io::Result<Self> {
-        if capture {
-            println!(
-                "Look at the camera with a relaxed face. Waiting for a neutral tracking frame..."
-            );
-            let pose = Self::capture(receiver)?;
-            match pose.save(path) {
-                Ok(()) => println!("Saved neutral pose to {}", path.display()),
-                Err(e) => eprintln!(
-                    "Using session calibration. Could not save {}: {e}",
-                    path.display()
-                ),
-            }
-            return Ok(pose);
-        }
-
+    pub(super) fn load_or_default(path: &Path) -> Self {
         match Self::load(path) {
-            Ok(pose) => Ok(pose),
+            Ok(pose) => pose,
             Err(e) => {
                 if e.kind() != io::ErrorKind::NotFound {
                     eprintln!("Using raw inputs. Could not load {}: {e}", path.display());
                 }
-                Ok(Self::default())
+                Self::default()
             }
         }
     }
 
-    fn capture(receiver: &Receiver<TrackingResponse>) -> io::Result<Self> {
-        for frame in receiver.iter().filter(|frame| frame.face_found) {
-            let mut pose = HashMap::new();
-            for shape in frame.blend_shapes {
-                // iFacialMocap includes eye rotation angles in the blendshape list.
-                if matches!(
-                    shape.k.as_str(),
-                    "LeftEyeX" | "LeftEyeY" | "LeftEyeZ" | "RightEyeX" | "RightEyeY" | "RightEyeZ"
-                ) {
-                    continue;
-                }
-                if shape.v.is_finite() {
-                    pose.insert(shape.k, shape.v.clamp(0.0, 1.0));
-                }
+    pub(super) fn capture(frame: &TrackingResponse) -> Option<Self> {
+        if !frame.face_found {
+            return None;
+        }
+        let mut pose = HashMap::new();
+        for shape in &frame.blend_shapes {
+            // iFacialMocap includes eye rotation angles in the blendshape list.
+            if matches!(
+                shape.k.as_str(),
+                "LeftEyeX" | "LeftEyeY" | "LeftEyeZ" | "RightEyeX" | "RightEyeY" | "RightEyeZ"
+            ) {
+                continue;
             }
-            if !pose.is_empty() {
-                return Ok(Self(pose));
+            if shape.v.is_finite() {
+                pose.insert(shape.k.clone(), shape.v.clamp(0.0, 1.0));
             }
         }
-        Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "Tracking stopped before calibration completed.",
-        ))
+        (!pose.is_empty()).then_some(Self(pose))
     }
 
     fn load(path: &Path) -> io::Result<Self> {
@@ -73,7 +49,7 @@ impl NeutralPose {
         Ok(Self(pose))
     }
 
-    fn save(&self, path: &Path) -> io::Result<()> {
+    pub(super) fn save(&self, path: &Path) -> io::Result<()> {
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
         let file = fs::OpenOptions::new()
             .write(true)
