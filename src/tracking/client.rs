@@ -1,7 +1,10 @@
 use std::{
     fmt::{Display, Error, Formatter},
-    sync::{atomic::AtomicBool, mpsc::Sender, Arc},
+    sync::mpsc::Sender,
+    time::Instant,
 };
+
+use crate::BridgeState;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,12 +15,12 @@ pub trait TrackingClient {
         ip: String,
         bind: Option<&str>,
         sender: Sender<TrackingResponse>,
-        active: Arc<AtomicBool>,
-    );
+        state: &BridgeState,
+    ) -> std::io::Result<()>;
 
-    // Something like middleware
-    fn send(sender: &Sender<TrackingResponse>, response: TrackingResponse) {
-        sender.send(response).unwrap();
+    fn send(sender: &Sender<TrackingResponse>, state: &BridgeState, frame: TrackingResponse) {
+        *state.last_frame.lock().unwrap() = Some(Instant::now());
+        let _ = sender.send(frame);
     }
 }
 

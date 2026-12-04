@@ -1,3 +1,4 @@
+use crate::BridgeState;
 use crate::{
     tracking::{
         client::TrackingClient,
@@ -6,12 +7,12 @@ use crate::{
     utils::timestamps::get_current_timestamp,
 };
 use regex::Regex;
-use std::{collections::HashMap, sync::atomic::Ordering};
+use std::collections::HashMap;
 
 use std::{
     io::Read,
     net::{TcpListener, UdpSocket},
-    sync::{atomic::AtomicBool, mpsc::Sender, Arc},
+    sync::mpsc::Sender,
     thread, time,
 };
 
@@ -23,88 +24,60 @@ impl TrackingClient for IFacialMocapTrackingClient {
         ip: String,
         bind: Option<&str>,
         sender: Sender<TrackingResponse>,
-        active: Arc<AtomicBool>,
-    ) {
-        let socket = UdpSocket::bind(bind.unwrap_or("0.0.0.0:0")).unwrap();
-        // UDP connection
-        let udp_thread = thread::spawn(move || {
-            let _ = socket.set_read_timeout(Some(time::Duration::new(2, 0)));
-            let message = "iFacialMocap_UDPTCP_sahuasouryya9218sauhuiayeta91555dy3719";
+        state: &BridgeState,
+    ) -> std::io::Result<()> {
+        let listener = TcpListener::bind("0.0.0.0:49986")?;
+        listener.set_nonblocking(true)?;
+        let socket = UdpSocket::bind(bind.unwrap_or("0.0.0.0:0"))?;
+        socket.send_to(
+            b"iFacialMocap_UDPTCP_sahuasouryya9218sauhuiayeta91555dy3719",
+            format!("{ip}:49983"),
+        )?;
 
-            let destination_address = format!("{}:{}", ip, 49983);
-            socket
-                .send_to(message.as_bytes(), &destination_address)
-                .expect("Failed to send UDP message");
-            println!("UDP message sent to {}", destination_address);
-        });
-        udp_thread.join().expect("UDP thread panicked");
-
-        // TCP Server
-        let tcp_server_thread = thread::spawn(move || {
-            let address = format!("{}:{}", "0.0.0.0", 49986);
-            let listener = TcpListener::bind(&address).unwrap();
-            println!("TCP server listening on {address}");
-
-            for stream in listener.incoming() {
-                if !active.load(Ordering::Relaxed) {
-                    return;
+        let marker = Regex::new(r"___iFacialMocaptrackingStatus-[01]\|").unwrap();
+        while state.is_active() {
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(time::Duration::from_millis(100));
+                    continue;
                 }
-
-                match stream {
-                    Ok(mut stream) => {
-                        let sender_clone = sender.clone();
-                        thread::spawn(move || {
-                            let mut partial_buffer = String::new();
-                            let mut buffer = [0; 8192];
-
-                            loop {
-                                match &stream.read(&mut buffer) {
-                                    Ok(n) => {
-                                        if let Ok(raw_data) =
-                                            String::from_utf8(buffer[..*n].to_vec())
-                                        {
-                                            partial_buffer.push_str(&raw_data);
-
-                                            let re =
-                                                Regex::new("___iFacialMocaptrackingStatus-[01]\\|")
-                                                    .unwrap();
-                                            let mut matches: Vec<_> =
-                                                re.find_iter(&partial_buffer).collect();
-                                            while matches.len() >= 2 {
-                                                let first_start = matches[0].start();
-                                                let second_start = matches[1].start();
-
-                                                let data_to_parse =
-                                                    &partial_buffer[first_start..second_start];
-                                                match parse_tracking_string(&data_to_parse) {
-                                                    Ok(d) => {
-                                                        Self::send(&sender_clone, d);
-
-                                                        partial_buffer
-                                                            .replace_range(0..second_start, "");
-                                                        matches =
-                                                            re.find_iter(&partial_buffer).collect();
-                                                    }
-                                                    Err(_) => {}
-                                                };
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        eprintln!("Failed to read from socket; err = {:?}", e);
-                                        break;
-                                    }
-                                }
+                Err(e) => return Err(e),
+            };
+            stream.set_nonblocking(false)?;
+            stream.set_read_timeout(Some(time::Duration::from_millis(250)))?;
+            let mut partial_buffer = String::new();
+            let mut buffer = [0; 8192];
+            while state.is_active() {
+                match stream.read(&mut buffer) {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => {
+                        partial_buffer.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                        while let Some(first) = marker.find(&partial_buffer) {
+                            let Some(next) = marker.find_at(&partial_buffer, first.end()) else {
+                                break;
+                            };
+                            if let Ok(frame) =
+                                parse_tracking_string(&partial_buffer[first.start()..next.start()])
+                            {
+                                Self::send(&sender, state, frame);
                             }
-                        });
+                            partial_buffer.drain(..next.start());
+                        }
                     }
-                    Err(e) => eprintln!("Failed to accept connection; err = {:?}", e),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue
+                    }
+                    Err(e) => return Err(e),
                 }
             }
-        });
-        tcp_server_thread
-            .join()
-            .expect("TCP server thread panicked");
+        }
+        Ok(())
     }
 }
 

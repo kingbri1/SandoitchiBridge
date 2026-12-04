@@ -6,8 +6,12 @@ mod vts;
 
 use std::{
     fs::File,
-    sync::{atomic::AtomicBool, mpsc, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -29,14 +33,6 @@ use tray_icon::{
     Icon, TrayIconBuilder,
 };
 
-fn parse_tracking_client_type(input: &str) -> Result<TrackingClientType, String> {
-    match input.to_lowercase().as_str() {
-        "vts" | "vtubestudio" => Ok(TrackingClientType::VTubeStudio),
-        "ifm" | "ifacialmocap" => Ok(TrackingClientType::IFacialMocap),
-        _ => Err(format!("Invalid tracking client type: {}", input)),
-    }
-}
-
 #[derive(Deserialize)]
 struct Settings {
     config: String,
@@ -54,7 +50,30 @@ fn tray_icon() -> Icon {
     Icon::from_rgba(blue.repeat((SIZE * SIZE) as usize), SIZE, SIZE).expect("Invalid tray icon")
 }
 
-fn start_bridge(active_flag: Arc<AtomicBool>, calibrate: Arc<AtomicBool>) -> Result<(), String> {
+#[derive(Default)]
+struct BridgeState {
+    stopped: AtomicBool,
+    calibrate: AtomicBool,
+    last_frame: Mutex<Option<Instant>>,
+}
+
+impl BridgeState {
+    fn is_active(&self) -> bool {
+        !self.stopped.load(Ordering::Relaxed)
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Connection {
+    state: Arc<BridgeState>,
+    started: Instant,
+    tracking: thread::JoinHandle<std::io::Result<()>>,
+}
+
+fn start_bridge() -> Result<Connection, String> {
     let path = settings_path().map_err(|e| e.to_string())?;
     let file = File::open(&path).map_err(|e| format!("settings.yml: {e}"))?;
     let settings: Settings =
@@ -66,10 +85,19 @@ fn start_bridge(active_flag: Arc<AtomicBool>, calibrate: Arc<AtomicBool>) -> Res
         .map_err(|_| "Profile path contains invalid UTF-8")?;
 
     let phone_ip = settings.phone_ip;
-    let tracking_client = parse_tracking_client_type(&settings.tracking_client)?;
+    let tracking_client = match settings.tracking_client.to_lowercase().as_str() {
+        "vts" | "vtubestudio" => TrackingClientType::VTubeStudio,
+        "ifm" | "ifacialmocap" => TrackingClientType::IFacialMocap,
+        _ => {
+            return Err(format!(
+                "Invalid tracking client type: {}",
+                settings.tracking_client
+            ))
+        }
+    };
 
-    let tracking_active = Arc::clone(&active_flag);
-
+    let state = Arc::new(BridgeState::default());
+    let plugin_state = Arc::clone(&state);
     let (sender, receiver) = mpsc::channel();
 
     let calibration_path = std::path::Path::new(&config)
@@ -80,7 +108,7 @@ fn start_bridge(active_flag: Arc<AtomicBool>, calibrate: Arc<AtomicBool>) -> Res
             receiver,
             config,
             calibration_path,
-            calibrate,
+            plugin_state,
             settings.config_reload_delay.unwrap_or(0),
             settings.face_search_timeout.unwrap_or(3000),
             settings
@@ -88,22 +116,76 @@ fn start_bridge(active_flag: Arc<AtomicBool>, calibrate: Arc<AtomicBool>) -> Res
                 .unwrap_or_else(|| "localhost:8001".to_string()),
         );
 
-        plugin.run(active_flag);
+        plugin.run();
     });
 
-    thread::spawn(move || {
+    let tracking_state = Arc::clone(&state);
+    let tracking = thread::spawn(move || {
         let bind = settings.bind.as_deref();
         match tracking_client {
             TrackingClientType::VTubeStudio => {
-                VTubeStudioTrackingClient::run(phone_ip, bind, sender, tracking_active)
+                VTubeStudioTrackingClient::run(phone_ip, bind, sender, &tracking_state)
             }
             TrackingClientType::IFacialMocap => {
-                IFacialMocapTrackingClient::run(phone_ip, bind, sender, tracking_active)
+                IFacialMocapTrackingClient::run(phone_ip, bind, sender, &tracking_state)
             }
         }
     });
 
-    Ok(())
+    Ok(Connection {
+        state,
+        started: Instant::now(),
+        tracking,
+    })
+}
+
+fn refresh_connection(
+    connection: &mut Option<Connection>,
+    status: &MenuItem,
+    connect: &MenuItem,
+    calibrate: &MenuItem,
+) {
+    let Some(session) = connection.as_ref() else {
+        return;
+    };
+    let last_frame = *session.state.last_frame.lock().unwrap();
+    let expired = last_frame.map_or_else(
+        || session.started.elapsed() > Duration::from_secs(10),
+        |time| time.elapsed() > Duration::from_secs(3),
+    );
+    if expired {
+        session.state.stop();
+    }
+    if session.tracking.is_finished() {
+        let session = connection.take().unwrap();
+        session.state.stop();
+        match session.tracking.join() {
+            Ok(Ok(())) => status.set_text("iPhone disconnected"),
+            Ok(Err(error)) => status.set_text(format!("iPhone disconnected: {error}")),
+            Err(_) => status.set_text("iPhone tracking stopped unexpectedly"),
+        }
+        connect.set_text("Connect");
+        connect.set_enabled(true);
+        calibrate.set_enabled(false);
+        return;
+    }
+
+    let active = session.state.is_active();
+    let label = if !active {
+        "Disconnecting…"
+    } else if last_frame.is_some() {
+        "iPhone connected"
+    } else {
+        "Connecting to iPhone…"
+    };
+    if status.text() != label {
+        status.set_text(label);
+    }
+    if connect.text() != "Disconnect" {
+        connect.set_text("Disconnect");
+    }
+    connect.set_enabled(active);
+    calibrate.set_enabled(active && last_frame.is_some());
 }
 
 fn main() {
@@ -125,21 +207,17 @@ fn main() {
     };
     MenuEvent::set_event_handler(Some(Arc::new(forward_menu_event)));
 
-    let start = MenuItem::new("Start bridge", true, None);
+    let connect = MenuItem::new("Connect", true, None);
     let calibrate = MenuItem::new("Calibrate", false, None);
     let settings = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit", true, None);
-    let status = MenuItem::new("SandoitchiBridge", false, None);
-    let active = Arc::new(AtomicBool::new(true));
-
-    let calibration_requested = Arc::new(AtomicBool::new(false));
-
+    let status = MenuItem::new("iPhone disconnected", false, None);
+    let mut connection: Option<Connection> = None;
     let mut tray = None;
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
         match event {
             Event::NewEvents(StartCause::Init) => {
-                let menu = Menu::with_items(&[&status, &start, &calibrate, &settings, &quit])
+                let menu = Menu::with_items(&[&status, &connect, &calibrate, &settings, &quit])
                     .expect("Could not create tray menu");
                 let icon = TrayIconBuilder::new()
                     .with_menu(Box::new(menu))
@@ -160,27 +238,36 @@ fn main() {
                 }
             }
             Event::UserEvent(event) if event.id == quit.id() => {
-                active.store(false, std::sync::atomic::Ordering::Relaxed);
+                if let Some(session) = &connection {
+                    session.state.stop();
+                }
                 tray.take();
                 *control_flow = ControlFlow::Exit;
+                return;
             }
             Event::UserEvent(event) if event.id == calibrate.id() => {
-                calibration_requested.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            Event::UserEvent(event) if event.id == start.id() => {
-                if !start.is_enabled() {
-                    return;
+                if let Some(session) = &connection {
+                    session.state.calibrate.store(true, Ordering::Relaxed);
                 }
-                match start_bridge(Arc::clone(&active), Arc::clone(&calibration_requested)) {
-                    Ok(()) => {
-                        status.set_text("Bridge started");
-                        start.set_enabled(false);
-                        calibrate.set_enabled(true);
+            }
+            Event::UserEvent(event) if event.id == connect.id() => {
+                if let Some(session) = &connection {
+                    session.state.stop();
+                } else {
+                    match start_bridge() {
+                        Ok(session) => connection = Some(session),
+                        Err(error) => status.set_text(error),
                     }
-                    Err(error) => status.set_text(error),
                 }
             }
             _ => {}
         }
+
+        refresh_connection(&mut connection, &status, &connect, &calibrate);
+        *control_flow = if connection.is_some() {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(250))
+        } else {
+            ControlFlow::Wait
+        };
     });
 }

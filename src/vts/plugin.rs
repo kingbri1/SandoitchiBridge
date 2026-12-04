@@ -1,13 +1,10 @@
+use crate::BridgeState;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     net::{TcpStream, UdpSocket},
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::Receiver,
-        Arc, LazyLock, Mutex,
-    },
+    sync::{atomic::Ordering, mpsc::Receiver, Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -125,7 +122,7 @@ impl Processor {
 pub struct VTubeStudioPlugin {
     receiver: Receiver<TrackingResponse>,
     calibration_path: PathBuf,
-    calibration_requested: Arc<AtomicBool>,
+    state: Arc<BridgeState>,
     neutral_pose: NeutralPose,
     addr: String,
     transformation_cfg_path: String,
@@ -146,7 +143,7 @@ impl VTubeStudioPlugin {
         receiver: Receiver<TrackingResponse>,
         transformation_cfg_path: String,
         calibration_path: PathBuf,
-        calibration_requested: Arc<AtomicBool>,
+        state: Arc<BridgeState>,
         config_reload_delay: u64,
         face_search_timeout: u64,
         addr: String,
@@ -155,7 +152,7 @@ impl VTubeStudioPlugin {
             receiver,
             neutral_pose: NeutralPose::load_or_default(&calibration_path),
             calibration_path,
-            calibration_requested,
+            state,
             addr,
             transformation_cfg_path,
             config_reload_interval: Duration::from_millis(config_reload_delay),
@@ -166,17 +163,17 @@ impl VTubeStudioPlugin {
         return this;
     }
 
-    pub fn run(&mut self, active: Arc<AtomicBool>) {
-        while active.load(Ordering::Relaxed) {
-            let flag = Arc::clone(&active);
-
-            let websocket = VTubeStudioPlugin::connect(&self.addr);
-            self.msg_loop(websocket, flag);
+    pub fn run(&mut self) {
+        while self.state.is_active() {
+            let Some(websocket) = VTubeStudioPlugin::connect(&self.addr, &self.state) else {
+                break;
+            };
+            self.msg_loop(websocket);
         }
     }
 
-    fn connect(addr: &String) -> WebSocket<MaybeTlsStream<TcpStream>> {
-        loop {
+    fn connect(addr: &String, state: &BridgeState) -> Option<WebSocket<MaybeTlsStream<TcpStream>>> {
+        while state.is_active() {
             let tgt_addr = if addr == "auto" {
                 match VTubeStudioPlugin::discover_vts() {
                     Ok(a) => a,
@@ -191,7 +188,10 @@ impl VTubeStudioPlugin {
             match tungstenite::connect(format!("ws://{}", tgt_addr)) {
                 Ok((websocket, _responce)) => {
                     info!("Connected to {}", tgt_addr);
-                    return websocket;
+                    if let MaybeTlsStream::Plain(stream) = websocket.get_ref() {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                    }
+                    return Some(websocket);
                 }
                 Err(error) => {
                     warn!("{}", error);
@@ -199,6 +199,7 @@ impl VTubeStudioPlugin {
             }
             std::thread::sleep(Duration::from_secs(1));
         }
+        None
     }
 
     fn discover_vts() -> Result<String, String> {
@@ -227,11 +228,7 @@ impl VTubeStudioPlugin {
         Ok(format!("{}:{}", src.ip(), data.data.port))
     }
 
-    fn msg_loop(
-        &mut self,
-        mut websocket: WebSocket<MaybeTlsStream<TcpStream>>,
-        active: Arc<AtomicBool>,
-    ) {
+    fn msg_loop(&mut self, mut websocket: WebSocket<MaybeTlsStream<TcpStream>>) {
         let mut msg_buffer: VecDeque<Message> = VecDeque::new();
         let filename = format!("token.{}", self.addr.replace(":", "_"));
         let mut token: Option<String> = fs::read_to_string(&filename).ok();
@@ -251,7 +248,7 @@ impl VTubeStudioPlugin {
         let mut volume = 0.0;
         let mut dont_send = false;
 
-        while active.load(Ordering::Relaxed) {
+        while self.state.is_active() {
             if !dont_send
                 && !self.config_reload_interval.is_zero()
                 && last_time_config_reloaded.elapsed() > self.config_reload_interval
@@ -302,7 +299,23 @@ impl VTubeStudioPlugin {
                 }
             }
 
-            match websocket.read() {
+            let response = loop {
+                if !self.state.is_active() {
+                    return;
+                }
+                match websocket.read() {
+                    Err(tungstenite::Error::Io(e))
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue
+                    }
+                    response => break response,
+                }
+            };
+            match response {
                 Ok(msg) => {
                     if msg.is_text() {
                         let msg_value =
@@ -537,9 +550,9 @@ impl VTubeStudioPlugin {
             }
         };
 
-        if self.calibration_requested.load(Ordering::Relaxed) {
+        if self.state.calibrate.load(Ordering::Relaxed) {
             if let Some(pose) = NeutralPose::capture(&raw_data) {
-                self.calibration_requested.store(false, Ordering::Relaxed);
+                self.state.calibrate.store(false, Ordering::Relaxed);
                 match pose.save(&self.calibration_path) {
                     Ok(()) => self.neutral_pose = pose,
                     Err(e) => error!("Could not save {}: {e}", self.calibration_path.display()),
