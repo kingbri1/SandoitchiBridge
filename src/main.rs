@@ -209,7 +209,7 @@ fn main() {
 
     let connect = MenuItem::new("Connect", true, None);
     let calibrate = MenuItem::new("Calibrate", false, None);
-    let settings = MenuItem::new("Settings…", true, None);
+    let settings = MenuItem::new("Settings", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let status = MenuItem::new("iPhone disconnected", false, None);
     let mut connection: Option<Connection> = None;
