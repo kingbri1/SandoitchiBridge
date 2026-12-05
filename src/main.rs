@@ -78,8 +78,12 @@ fn start_bridge() -> Result<Connection, String> {
     let file = File::open(&path).map_err(|e| format!("settings.yml: {e}"))?;
     let settings: Settings =
         serde_yaml::from_reader(file).map_err(|e| format!("settings.yml: {e}"))?;
+    let preset = std::path::Path::new(&settings.config)
+        .file_name()
+        .ok_or("Expected a preset filename in settings.yml")?;
     let config = path
-        .with_file_name(settings.config)
+        .with_file_name("parameters")
+        .join(preset)
         .into_os_string()
         .into_string()
         .map_err(|_| "Profile path contains invalid UTF-8")?;

@@ -34,11 +34,27 @@ pub fn open_settings() -> io::Result<()> {
 }
 
 pub fn settings_path() -> io::Result<PathBuf> {
-    let root = std::env::current_dir()?;
-    let path = root.join("settings.yml");
-
-    if !path.try_exists()? {
-        fs::copy(root.join("settings.sample.yml"), &path)?;
+    let settings_root = dirs::config_dir()
+        .ok_or_else(|| io::Error::other("Could not locate the config directory"))?
+        .join("SandoitchiBridge");
+    let mut assets = std::env::current_exe()?;
+    assets.pop();
+    #[cfg(target_os = "macos")]
+    if assets.ends_with("Contents/MacOS") {
+        assets.set_file_name("Resources");
     }
-    Ok(path)
+    if !assets.join("settings.sample.yml").try_exists()? {
+        assets = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    }
+
+    fs::create_dir_all(&settings_root)?;
+    let options = fs_extra::dir::CopyOptions::new().skip_exist(true);
+
+    fs_extra::dir::copy(assets.join("parameters"), &settings_root, &options).map_err(io::Error::other)?;
+
+    let settings_yml = settings_root.join("settings.yml");
+    if !settings_yml.try_exists()? {
+        fs::copy(assets.join("settings.sample.yml"), &settings_yml)?;
+    }
+    Ok(settings_yml)
 }
