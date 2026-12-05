@@ -20,7 +20,7 @@ use crate::{
         ifacialmocap::IFacialMocapTrackingClient,
         vtubestudio::VTubeStudioTrackingClient,
     },
-    utils::settings::{open_settings, settings_path},
+    utils::settings::{open_parameters, open_settings, settings_path},
     vts::plugin::VTubeStudioPlugin,
 };
 use serde::Deserialize;
@@ -214,6 +214,7 @@ fn main() {
     let connect = MenuItem::new("Connect", true, None);
     let calibrate = MenuItem::new("Calibrate", false, None);
     let settings = MenuItem::new("Settings", true, None);
+    let parameters = MenuItem::new("Open Parameters Folder", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let status = MenuItem::new("iPhone disconnected", false, None);
     let mut connection: Option<Connection> = None;
@@ -221,8 +222,9 @@ fn main() {
     event_loop.run(move |event, _, control_flow| {
         match event {
             Event::NewEvents(StartCause::Init) => {
-                let menu = Menu::with_items(&[&status, &connect, &calibrate, &settings, &quit])
-                    .expect("Could not create tray menu");
+                let menu =
+                    Menu::with_items(&[&status, &connect, &calibrate, &settings, &parameters, &quit])
+                        .expect("Could not create tray menu");
                 let icon = TrayIconBuilder::new()
                     .with_menu(Box::new(menu))
                     .with_tooltip("SandoitchiBridge")
@@ -239,6 +241,11 @@ fn main() {
             Event::UserEvent(event) if event.id == settings.id() => {
                 if let Err(e) = open_settings() {
                     status.set_text(format!("Could not open settings: {e}"));
+                }
+            }
+            Event::UserEvent(event) if event.id == parameters.id() => {
+                if let Err(e) = open_parameters() {
+                    status.set_text(format!("Could not open parameters folder: {e}"));
                 }
             }
             Event::UserEvent(event) if event.id == quit.id() => {

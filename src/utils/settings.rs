@@ -33,6 +33,10 @@ pub fn open_settings() -> io::Result<()> {
     }
 }
 
+pub fn open_parameters() -> io::Result<()> {
+    open::that_detached(settings_path()?.with_file_name("parameters"))
+}
+
 pub fn settings_path() -> io::Result<PathBuf> {
     let settings_root = dirs::config_dir()
         .ok_or_else(|| io::Error::other("Could not locate the config directory"))?
