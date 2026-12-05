@@ -36,6 +36,12 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-${{ matrix.platform }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libglib2.0-dev libgtk-3-dev libayatana-appindicator3-dev libdbus-1-dev libxdo-dev
       - name: Build CLI
         run: cargo build --locked --release --bin sandoitchi_bridge
       - name: Set archive name
@@ -60,7 +66,6 @@ jobs:
 
   build-macos:
     runs-on: ubuntu-latest
-    container: ghcr.io/rust-cross/cargo-zigbuild
     permissions:
       contents: read
     steps:
@@ -69,21 +74,31 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
+            .cargo-cache/registry
+            .cargo-cache/git
             target
-          key: zigbuild-aarch64-apple-darwin-${{ hashFiles('**/Cargo.lock') }}
-      - name: Cross-compile CLI for macOS arm64
-        run: cargo zigbuild --locked --release --target aarch64-apple-darwin --bin sandoitchi_bridge
-      - name: Package release (macOS arm64)
+          key: zigbuild-workspace-aarch64-apple-darwin-${{ hashFiles('**/Cargo.lock') }}
+      - name: Create release directory for host packaging
+        run: mkdir -p target/aarch64-apple-darwin/release
+      - name: Cross-compile for macOS arm64
+        uses: docker://ghcr.io/rust-cross/cargo-zigbuild
+        env:
+          CARGO_HOME: /github/workspace/.cargo-cache
+        with:
+          entrypoint: cargo
+          args: zigbuild --locked --release --target aarch64-apple-darwin --bin sandoitchi_bridge
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@d482da0e602890d3160aade42e72c8556103bf04
+      - name: Package macOS arm64
         shell: bash
         run: |
-          apt-get update && apt-get install -y --no-install-recommends file zip
-          binary=target/aarch64-apple-darwin/release/sandoitchi_bridge
-          file "$binary" | grep -F 'Mach-O 64-bit arm64 executable'
+          brew install --force-bottle cargo-bundle
+          CARGO_BUNDLE_SKIP_BUILD=1 cargo bundle --release --target aarch64-apple-darwin --format osx
+
           archive="sandoitchi-bridge-${GITHUB_SHA:0:7}-macos.zip"
-          zip -j "$archive" "$binary"
-          zip -r "$archive" settings.sample.yml parameters/
+          cd target/aarch64-apple-darwin/release/bundle/osx
+          app='SandoitchiBridge.app'
+          zip -r "$GITHUB_WORKSPACE/$archive" "$app"
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
