@@ -89,6 +89,8 @@ jobs:
           args: zigbuild --locked --release --target aarch64-apple-darwin --bin sandoitchi_bridge
       - name: Set up Homebrew
         uses: Homebrew/actions/setup-homebrew@d482da0e602890d3160aade42e72c8556103bf04
+      - name: Install macOS signing tool
+        run: cargo install --locked apple-codesign --version 0.29.0
       - name: Package macOS arm64
         shell: bash
         run: |
@@ -98,6 +100,7 @@ jobs:
           archive="sandoitchi-bridge-${GITHUB_SHA:0:7}-macos.zip"
           cd target/aarch64-apple-darwin/release/bundle/osx
           app='SandoitchiBridge.app'
+          rcodesign sign "$app"
           zip -r "$GITHUB_WORKSPACE/$archive" "$app"
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
