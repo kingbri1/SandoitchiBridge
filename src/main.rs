@@ -108,6 +108,8 @@ fn start_bridge() -> Result<Connection, String> {
         .with_file_name(format!("calibration.{}.json", tracking_client));
 
     thread::spawn(move || {
+        let addr = settings.vts_addr.unwrap_or_else(|| "localhost:8001".to_string());
+        let token_path = path.with_file_name(format!("token.{}", addr.replace([':', '/', '\\'], "_")));
         let mut plugin = VTubeStudioPlugin::new(
             receiver,
             config,
@@ -115,12 +117,10 @@ fn start_bridge() -> Result<Connection, String> {
             plugin_state,
             settings.config_reload_delay.unwrap_or(0),
             settings.face_search_timeout.unwrap_or(3000),
-            settings
-                .vts_addr
-                .unwrap_or_else(|| "localhost:8001".to_string()),
+            addr,
         );
 
-        plugin.run();
+        plugin.run(&token_path);
     });
 
     let tracking_state = Arc::clone(&state);

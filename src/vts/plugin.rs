@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     net::{TcpStream, UdpSocket},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::Ordering, mpsc::Receiver, Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
@@ -163,12 +163,12 @@ impl VTubeStudioPlugin {
         return this;
     }
 
-    pub fn run(&mut self) {
+    pub fn run(&mut self, token_path: &Path) {
         while self.state.is_active() {
             let Some(websocket) = VTubeStudioPlugin::connect(&self.addr, &self.state) else {
                 break;
             };
-            self.msg_loop(websocket);
+            self.msg_loop(websocket, token_path);
         }
     }
 
@@ -228,10 +228,9 @@ impl VTubeStudioPlugin {
         Ok(format!("{}:{}", src.ip(), data.data.port))
     }
 
-    fn msg_loop(&mut self, mut websocket: WebSocket<MaybeTlsStream<TcpStream>>) {
+    fn msg_loop(&mut self, mut websocket: WebSocket<MaybeTlsStream<TcpStream>>, token_path: &Path) {
         let mut msg_buffer: VecDeque<Message> = VecDeque::new();
-        let filename = format!("token.{}", self.addr.replace(":", "_"));
-        let mut token: Option<String> = fs::read_to_string(&filename).ok();
+        let mut token: Option<String> = fs::read_to_string(token_path).ok();
 
         let volume_request = Self::req_volume_msg();
         let vts_status = VTubeStudioPlugin::req_status_msg();
@@ -379,7 +378,7 @@ impl VTubeStudioPlugin {
                                         .unwrap();
 
                                     let _ =
-                                        fs::write(&filename, &token_data.data.authentication_token)
+                                        fs::write(token_path, &token_data.data.authentication_token)
                                             .map_err(|e| error!("Unable to save token: {:?}", e));
                                     token = Some(token_data.data.authentication_token);
                                     info!("Recived Token from VtubeStudio");
@@ -394,7 +393,7 @@ impl VTubeStudioPlugin {
                                     msg_buffer.pop_front();
                                     if !auth_data.data.authenticated {
                                         token = None;
-                                        let _ = fs::remove_file(&filename)
+                                        let _ = fs::remove_file(token_path)
                                             .map_err(|e| error!("Unable to delete token: {:?}", e));
                                         info!("Invalid Token, Requesting new...");
                                         msg_buffer.push_back(VTubeStudioPlugin::auth(&token));
